@@ -9,6 +9,12 @@ type SignUpParams = {
   email: string;
   password: string;
   role: UserRole;
+  nome: string;
+};
+
+type SignUpResult = {
+  session: AuthSession | null;
+  user: AuthUser | null;
 };
 
 type AuthContextValue = {
@@ -17,7 +23,7 @@ type AuthContextValue = {
   role: UserRole | null;
   loading: boolean;
   signIn: (email: string, password: string) => Promise<void>;
-  signUp: (params: SignUpParams) => Promise<void>;
+  signUp: (params: SignUpParams) => Promise<SignUpResult>;
   signOut: () => Promise<void>;
 };
 
@@ -76,16 +82,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (error) throw error;
   };
 
-  // O role é enviado em user_metadata pra um trigger no banco (a criar em
-  // supabase/migrations) ler raw_user_meta_data->>'role' e criar a linha
-  // correspondente em public.profiles.
-  const signUp = async ({ email, password, role }: SignUpParams) => {
-    const { error } = await supabase.auth.signUp({
+  // role e nome vão em user_metadata pro trigger handle_new_user ler e
+  // criar a linha correspondente em public.profiles. Se a confirmação de
+  // e-mail estiver ativa no projeto, data.session vem null aqui — quem
+  // chama precisa checar isso antes de gravar em empresas/prestadores,
+  // já que a RLS dessas tabelas exige auth.uid() = id (sessão ativa).
+  const signUp = async ({ email, password, role, nome }: SignUpParams) => {
+    const { data, error } = await supabase.auth.signUp({
       email,
       password,
-      options: { data: { role } },
+      options: { data: { role, nome } },
     });
     if (error) throw error;
+    return { session: data.session, user: data.user };
   };
 
   const signOut = async () => {
