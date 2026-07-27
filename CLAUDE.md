@@ -39,16 +39,91 @@ o versionamento de `expo-router`/RN/etc. não segue o número do SDK).
    da mesma rede do celular: `npx expo start --tunnel`
 
 ## Estrutura atual
-- `app/(auth)/login.tsx`, `cadastro-empresa.tsx`, `cadastro-prestador.tsx`
-  — únicas telas existentes até agora, todas placeholders exceto o login.
-  Ainda **não existe** grupo `(tabs)` nem rota `/` (raiz) — falta um
-  redirect baseado em sessão/role no `_layout.tsx`
+- `app/index.tsx` — rota raiz, faz duas checagens em sequência: (1) sem
+  `session` → `/login`; (2) com `session`, busca se já existe linha em
+  `empresas`/`prestadores` (conforme `role`) — se não existir, manda pra
+  `/completar-empresa` ou `/completar-prestador`; se existir, manda pro
+  grupo de tabs certo. Enquanto carrega, mostra spinner. Essa checagem
+  existe porque `signUp` sozinho **não** cria a linha em
+  `empresas`/`prestadores` (só `profiles`, via trigger) — ver decisão
+  abaixo sobre confirmação de e-mail
+- `app/(auth)/login.tsx` — funcional; após `signIn` com sucesso dá
+  `router.replace('/')` (sem isso a tela ficava parada, sessão atualizada
+  mas sem navegar)
+- `app/(auth)/cadastro-empresa.tsx`, `cadastro-prestador.tsx` — só criam a
+  conta (nome, e-mail, senha) via `signUp`. **Não** coletam mais os dados
+  de negócio (CNPJ, zona, especialidade etc.) — isso foi movido pra
+  `completar-empresa.tsx`/`completar-prestador.tsx` de propósito, porque se
+  o projeto remoto exige confirmação de e-mail (exige, no momento — ver
+  abaixo), `signUp` devolve `session: null` e não dá pra gravar em
+  `empresas`/`prestadores` ainda (RLS exige `auth.uid() = id`, e sem sessão
+  não tem `auth.uid()`). Juntar os dois formulários levou a um bug real:
+  contas criadas enquanto a confirmação estava pendente ficavam com
+  `profiles.role` preenchido (via trigger) mas sem linha em
+  `empresas`/`prestadores`, e qualquer insert em `chamados` quebrava com
+  violação de foreign key. A tela de cadastro só navega pra
+  `completar-*` quando já existe `session` (confirmação desligada ou
+  usuário já confirmado); senão mostra "confirme seu e-mail"
+- `app/(auth)/completar-empresa.tsx`, `completar-prestador.tsx` — coletam
+  os dados de negócio e inserem em `empresas`/`prestadores`. `index.tsx`
+  redireciona pra cá sempre que `role` existe mas a linha correspondente
+  ainda não — cobre tanto quem acabou de confirmar o e-mail quanto contas
+  antigas que ficaram incompletas por esse bug
+- `lib/errors.ts` — `getErrorMessage(error, fallback)`: os catch de
+  formulário usavam `error instanceof Error ? error.message : fallback`,
+  mas isso mascarava o erro real do Supabase em alguns casos (mostrava só
+  o fallback genérico) — agora lê `.message` diretamente do objeto do
+  erro, que é onde o supabase-js sempre coloca a mensagem
+- `app/(tabs-empresa)/`, `app/(tabs-prestador)/` — dois grupos de tabs
+  separados (não um grupo único condicional por role — decisão consciente,
+  já que os fluxos de empresa e prestador têm pouca sobreposição). Cada um
+  tem `_layout.tsx` (Tabs) e `perfil.tsx` (mostra e-mail + botão Sair). O
+  botão Sair dá `router.replace('/login')` direto — **não** usar
+  `router.replace('/')` aqui: o redirect por `role` em `index.tsx` lê o
+  contexto de auth, que ainda não terminou de atualizar logo após
+  `signOut()`, e manda de volta pro mesmo grupo de tabs (bug já visto e
+  corrigido)
+  - `(tabs-empresa)/index.tsx` — formulário "Abrir chamado" (especialidade,
+    zona pré-preenchida com a zona cadastrada da empresa, valor) + lista
+    "Meus chamados" (`select` filtrado por `empresa_id`). Insere direto em
+    `chamados` do client (RLS permite, `chamados_insert_empresa_own`)
+  - `(tabs-prestador)/index.tsx` — lista chamados com `status = 'aberto'`
+    (a RLS `chamados_select_prestador_relevante` já filtra por
+    especialidade do prestador automaticamente) e depois filtra no client
+    pelas `zonas` do prestador — a RLS não filtra por zona, só a
+    especialidade. Aceitar faz `update` condicionado a
+    `status='aberto' and prestador_id is null` e confere se a query
+    retornou linha: se não retornou, outro prestador já aceitou primeiro
+    (a policy `chamados_update_prestador_aceite` é quem garante a
+    atomicidade — o client só lê o resultado). Ao aceitar, também seta
+    `prestadores.status = 'ocupado'`
+  - **Decisões tomadas sem confirmar, revisar se não for isso que você
+    quer:** `horario` do chamado é sempre `now()` (não existe campo de
+    horário no formulário — "chamado pra horário próximo" virou "sempre
+    imediato" pra não precisar de time picker); ainda **não existe** toggle
+    online/offline do prestador (o status só muda pra `ocupado` ao aceitar,
+    nunca volta sozinho pra `online` — depende da tela de finalizar turno,
+    que também não existe ainda)
 - `app/_layout.tsx` — root layout, envolve tudo com `AuthProvider`
 - `lib/supabase.ts` — client do Supabase (sessão persistida via
-  `expo-secure-store`)
+  `expo-secure-store`; **não funciona no modo `--web`**, só em
+  iOS/Android/Expo Go — é uma limitação conhecida da lib, não bug do app)
 - `lib/auth.tsx` — `AuthProvider` + hook `useAuth()`, expõe `user`, `role`
   (lido de `profiles`, não de `user_metadata` — motivo: RLS precisa de uma
-  fonte que o usuário não edite sozinho), `signIn`, `signUp`, `signOut`
+  fonte que o usuário não edite sozinho), `signIn`, `signUp` (recebe
+  `email`, `password`, `role`, `nome`; devolve `{ session, user }` pra quem
+  chama decidir se já dá pra gravar em `empresas`/`prestadores`), `signOut`
+
+Pendente: abrir/aceitar chamado já funciona ponta a ponta, mas só o
+`insert`/`update` direto na tabela — nenhuma Edge Function criada ainda,
+então hold de crédito, confirmação de chegada (manual e automática após
+10 min), reabertura + penalidade (no-show 15 min), estorno + multa e
+pagamento Pix **não existem**. Toggle online/offline do prestador também
+não existe (ver decisão acima). Confirmação de e-mail no projeto remoto
+ainda redireciona pra `localhost` após confirmar (Site URL do Supabase
+Dashboard não configurada pro contexto do app) — não bloqueia o teste
+porque a confirmação em si acontece antes do redirect quebrar, mas vale
+ajustar antes de produção.
 
 ## Banco de dados
 Schema já criado e aplicado no projeto Supabase remoto via

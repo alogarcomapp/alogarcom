@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { Link } from 'expo-router';
+import { Link, router } from 'expo-router';
 import { Text, TextInput, TouchableOpacity, View } from 'react-native';
 
 import { useAuth } from '../../lib/auth';
+import { getErrorMessage } from '../../lib/errors';
 
 export default function LoginScreen() {
   const { signIn } = useAuth();
@@ -16,8 +17,9 @@ export default function LoginScreen() {
     setLoading(true);
     try {
       await signIn(email, senha);
+      router.replace('/');
     } catch (error) {
-      setErro(error instanceof Error ? error.message : 'Não foi possível entrar.');
+      setErro(getErrorMessage(error, 'Não foi possível entrar.'));
     } finally {
       setLoading(false);
     }
